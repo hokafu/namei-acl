@@ -605,16 +605,21 @@ static char *read_context(const char *path, int follow)
  * for the node (metadata, ACLs, link target, mount) comes from one O_PATH
  * descriptor, so renaming files during the walk cannot mix two files into
  * one line, and the kernel resolves "." and ".." itself. Returns the
- * descriptor, or -1 with the error recorded in the node.
+ * descriptor, or -1 with the error recorded in the node. through is set
+ * when the walk continues past this component.
  */
-static int visit(struct walk *w, int dirfd, const char *comp, int level)
+static int visit(struct walk *w, int dirfd, const char *comp, int level, int through)
 {
 	struct node *n = push(w, comp, level);
-	/* O_DIRECTORY first: like a path walk it triggers automounts, so an
-	 * autofs directory shows the filesystem mounted there. Symlinks and
-	 * other files fail it with ENOTDIR and are opened as themselves. */
-	int fd = openat(dirfd, comp, O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
-	if (fd < 0 && (errno == ENOTDIR || errno == ELOOP))
+	/* Like namei, which lstat()s each component, an unmounted autofs
+	 * directory is mounted only when the walk goes through it: O_DIRECTORY
+	 * triggers the automount, a plain O_PATH open does not. Mounts already
+	 * in place are crossed either way. Symlinks and other files fail
+	 * O_DIRECTORY with ENOTDIR and are opened as themselves. */
+	int fd = -1;
+	if (through)
+		fd = openat(dirfd, comp, O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+	if (!through || (fd < 0 && (errno == ENOTDIR || errno == ELOOP)))
 		fd = openat(dirfd, comp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0 || fstatat(fd, "", &n->st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) < 0) {
 		n->err = errno;
@@ -671,16 +676,17 @@ static int visit(struct walk *w, int dirfd, const char *comp, int level)
 
 /*
  * Walk path from dirfd (from / when absolute), recording every component and
- * following symlinks into nested levels. Returns an O_PATH descriptor for
- * what the path resolves to, or -1 when it does not resolve.
+ * following symlinks into nested levels. through is set when the caller
+ * continues past the result. Returns an O_PATH descriptor for what the path
+ * resolves to, or -1 when it does not resolve.
  */
-static int walk(struct walk *w, const char *path, int dirfd, int level)
+static int walk(struct walk *w, const char *path, int dirfd, int level, int through)
 {
 	if (!*path) { /* an empty symlink target, which the kernel rejects */
 		push(w, "", level)->err = ENOENT;
 		return -1;
 	}
-	int cur = path[0] == '/' ? visit(w, AT_FDCWD, "/", level)
+	int cur = path[0] == '/' ? visit(w, AT_FDCWD, "/", level, 1)
 				 : fcntl(dirfd, F_DUPFD_CLOEXEC, 0);
 	if (cur < 0)
 		return -1;
@@ -692,7 +698,8 @@ static int walk(struct walk *w, const char *path, int dirfd, int level)
 	char *c = strtok_r(copy, "/", &save);
 	while (c) {
 		char *rest = strtok_r(NULL, "/", &save);
-		int fd = visit(w, cur, c, level), next = fd;
+		int dir = rest || slash || through;
+		int fd = visit(w, cur, c, level, dir), next = fd;
 		if (fd < 0)
 			goto fail;
 
@@ -701,7 +708,7 @@ static int walk(struct walk *w, const char *path, int dirfd, int level)
 			/* -n hides the target, but the kernel still resolves the
 			 * link: the rest of the path continues where it leads, and
 			 * a final link that dangles or loops fails, as in namei. */
-			next = openat(cur, c, O_PATH | O_CLOEXEC | (rest || slash ? O_DIRECTORY : 0));
+			next = openat(cur, c, O_PATH | O_CLOEXEC | (dir ? O_DIRECTORY : 0));
 			if (next < 0) {
 				if (rest)
 					push(w, rest, level)->err = errno;
@@ -716,7 +723,7 @@ static int walk(struct walk *w, const char *path, int dirfd, int level)
 				goto fail;
 			}
 			/* n->link is its own allocation; it survives push(). */
-			next = walk(w, n->link, cur, level + 1);
+			next = walk(w, n->link, cur, level + 1, dir);
 			close(fd);
 			if (next < 0)
 				goto fail;
@@ -960,7 +967,7 @@ int main(int argc, char **argv)
 		printf("f: %s\n", shown);
 		free(shown);
 		struct walk w = {0};
-		int fd = walk(&w, argv[i], cwd, 0);
+		int fd = walk(&w, argv[i], cwd, 0, 0);
 		if (fd < 0)
 			rc = EXIT_FAILURE;
 		else
