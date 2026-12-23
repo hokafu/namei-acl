@@ -61,7 +61,8 @@ struct acl {
 struct mnt {
 	long id;
 	dev_t dev;
-	char *dir, *fstype, *source, *opts;
+	char *dir, *fstype, *source;
+	char *mntopts, *opts; /* per-mount and superblock options */
 };
 
 /* Display strings (name, owner, group, ctx) are already escaped by safe();
@@ -74,6 +75,7 @@ struct node {
 	struct acl acc, def;
 	const struct mnt *fs;
 	int fs_changed, mountpoint;
+	int through; /* the walk continues past this component */
 };
 
 struct walk {
@@ -88,6 +90,15 @@ static struct {
 	int nofollow, modes, owners, vertical, mountpoints, context; /* namei(1) */
 	int access_only, default_only, numeric, compact, fslabel;
 } opt;
+
+/* -u: the user whose access is checked, with the groups NSS lists. */
+static struct {
+	int on;
+	uid_t uid;
+	char *name; /* escaped by safe() */
+	gid_t *groups;
+	int ngroups;
+} who;
 
 /* Owner/group column widths; like namei they only grow across pathnames. */
 static int uw, gw;
@@ -234,10 +245,10 @@ static void load_mounts(void)
 			continue;
 		*sep = '\0';
 
-		/* id parent maj:min root mountpoint ... - fstype source superopts */
-		char *field[5], *save = NULL, *end;
+		/* id parent maj:min root mountpoint mntopts ... - fstype source superopts */
+		char *field[6], *save = NULL, *end;
 		int i = 0;
-		for (char *t = strtok_r(line, " ", &save); t && i < 5; t = strtok_r(NULL, " ", &save))
+		for (char *t = strtok_r(line, " ", &save); t && i < 6; t = strtok_r(NULL, " ", &save))
 			field[i++] = t;
 		unsigned maj, min;
 		if (i < 5 || sscanf(field[2], "%u:%u", &maj, &min) != 2)
@@ -264,6 +275,7 @@ static void load_mounts(void)
 		m->fstype = xstrdup(fstype);
 		m->source = xstrdup(source ? source : "none");
 		m->opts = xstrdup(opts ? opts : "");
+		m->mntopts = xstrdup(i > 5 ? field[5] : "");
 		unescape(m->dir);
 		unescape(m->source);
 		mnts[nmnts++] = m;
@@ -637,6 +649,7 @@ static char *read_context(const char *path, int follow)
 static int visit(struct walk *w, int dirfd, const char *comp, int level, int through)
 {
 	struct node *n = push(w, comp, level);
+	n->through = through;
 	/* Like namei, which lstat()s each component, an unmounted autofs
 	 * directory is mounted only when the walk goes through it: O_DIRECTORY
 	 * triggers the automount, a plain O_PATH open does not. Mounts already
@@ -792,9 +805,105 @@ static int has_acl(const struct node *n)
 	return acl_extended(&n->acc) || n->def.n > 0;
 }
 
+static int in_groups(gid_t g)
+{
+	for (int i = 0; i < who.ngroups; i++)
+		if (who.groups[i] == g)
+			return 1;
+	return 0;
+}
+
+static int read_only(const struct mnt *m)
+{
+	size_t len;
+	return m && (mount_opt(m->mntopts, "ro", &len) || mount_opt(m->opts, "ro", &len));
+}
+
+/* Rights (rwx as 4|2|1) of the -u user on n, as the kernel grants them from
+ * the mode bits and the POSIX access ACL (acl(5) "Access check algorithm"),
+ * or -1 when they cannot be known here, with the reason in *why. Each right
+ * is checked on its own, so a group class right counts when any matching
+ * group entry grants it. */
+static int user_rights(const struct node *n, const char **why)
+{
+	const struct stat *st = &n->st;
+	if (who.uid == 0) {
+		if (is_nfs(n->fs)) {
+			*why = "the NFS server decides for root";
+			return -1;
+		}
+		/* CAP_DAC_OVERRIDE: execute needs an x bit, except on directories. */
+		return 6 | ((S_ISDIR(st->st_mode) || (st->st_mode & 0111)) ? 1 : 0);
+	}
+	if (acl_failed(n, &n->acc)) {
+		*why = is_nfs(n->fs) && nfs_version(n->fs) >= 4 ? "NFSv4 ACLs apply; see nfs4_getfacl"
+								 : "ACL unreadable";
+		return -1;
+	}
+	if (st->st_uid == who.uid)
+		return st->st_mode >> 6 & 7;
+	const struct acl *a = &n->acc;
+	if (!acl_extended(a))
+		return (int)(in_groups(st->st_gid) ? st->st_mode >> 3 & 7 : st->st_mode & 7);
+
+	unsigned mask = 7, got = 0;
+	int matched = 0;
+	for (size_t i = 0; i < a->n; i++)
+		if (a->e[i].tag == TAG_MASK)
+			mask = a->e[i].perm;
+	for (size_t i = 0; i < a->n; i++)
+		if (a->e[i].tag == TAG_USER && a->e[i].id == who.uid)
+			return (int)(a->e[i].perm & mask & 7);
+	for (size_t i = 0; i < a->n; i++) {
+		const struct acl_entry *e = &a->e[i];
+		if ((e->tag == TAG_GROUP_OBJ && in_groups(st->st_gid)) ||
+		    (e->tag == TAG_GROUP && in_groups(e->id))) {
+			matched = 1;
+			got |= e->perm & mask;
+		}
+	}
+	return (int)(matched ? got & 7 : st->st_mode & 7);
+}
+
+#define USER_BLOCKED 1
+#define USER_UNKNOWN_NOTED 2
+
+/* -u note for n: the first directory the walk goes through that the user
+ * cannot search, and the user's rights on the file the path resolves to. */
+static void print_user_note(const struct node *n, int col, int final, int *state)
+{
+	const char *why = "";
+	if (!final) {
+		if (!n->through || !S_ISDIR(n->st.st_mode) || (*state & USER_BLOCKED))
+			return;
+		int r = user_rights(n, &why);
+		if (r < 0 && !(*state & USER_UNKNOWN_NOTED)) {
+			printf("%*s# %s: search permission unknown (%s)\n", col, "", who.name, why);
+			*state |= USER_UNKNOWN_NOTED;
+		} else if (r >= 0 && !(r & 1)) {
+			printf("%*s# %s: no search (x) permission\n", col, "", who.name);
+			*state |= USER_BLOCKED;
+		}
+		return;
+	}
+	if (S_ISLNK(n->st.st_mode)) /* -n: the target is not walked */
+		return;
+	int r = user_rights(n, &why);
+	if (r < 0) {
+		printf("%*s# %s: access unknown (%s)\n", col, "", who.name, why);
+		return;
+	}
+	int ro = (r & 2) && read_only(n->fs);
+	char perm[4];
+	perm_str((unsigned)(ro ? r & ~2 : r), perm);
+	printf("%*s# %s: %s%s%s\n", col, "", who.name, perm, ro ? " (read-only filesystem)" : "",
+	       *state & USER_BLOCKED ? " (path blocked above)" : "");
+}
+
 /* Layout follows namei(1): without -v each line is indented by nesting
- * level; with -v the columns align and only the name is indented. */
-static void print_walk(const struct walk *w)
+ * level; with -v the columns align and only the name is indented. resolved
+ * is set when the whole path resolved, so its last node is the target. */
+static void print_walk(const struct walk *w, int resolved)
 {
 	int marks = 0;
 	for (size_t i = 0; i < w->n; i++) {
@@ -808,6 +917,7 @@ static void print_walk(const struct walk *w)
 	int fixed = (opt.modes ? 10 : 1) + marks + (opt.owners ? uw + gw + 2 : 0) +
 		    (opt.vertical ? 0 : 1) + 1;
 	struct noted seen = {0};
+	int user_state = 0;
 
 	for (size_t i = 0; i < w->n; i++) {
 		const struct node *n = &w->v[i];
@@ -858,21 +968,21 @@ static void print_walk(const struct walk *w)
 			print_mount(n->fs);
 		putchar('\n');
 
-		if (opt.compact)
-			continue;
 		int col = namecol + 2;
-		if (!opt.default_only) {
+		if (!opt.compact && !opt.default_only) {
 			if (n->acc.err)
 				print_acl_error(n, n->acc.err, "access", col, &seen);
 			else if (acl_extended(&n->acc))
 				print_acl(&n->acc, "", col);
 		}
-		if (opt.access_only)
-			continue;
-		if (n->def.err)
-			print_acl_error(n, n->def.err, "default", col, &seen);
-		else
-			print_acl(&n->def, "default:", col);
+		if (!opt.compact && !opt.access_only) {
+			if (n->def.err)
+				print_acl_error(n, n->def.err, "default", col, &seen);
+			else
+				print_acl(&n->def, "default:", col);
+		}
+		if (who.on)
+			print_user_note(n, col, resolved && i + 1 == w->n, &user_state);
 	}
 	free(seen.v);
 }
@@ -915,6 +1025,8 @@ static void usage(FILE *out)
 	      "  -N, --numeric      show numeric user and group IDs in ACL entries\n"
 	      "  -c, --compact      only mark ACLs with '+', don't list entries\n"
 	      "  -f, --filesystem   show filesystem type and source where a mount is entered\n"
+	      "  -u, --user USER    show where USER is denied search on the way and\n"
+	      "                     USER's rights (rwx) on the file the path leads to\n"
 	      "\n"
 	      "  -h, --help         display this help\n"
 	      "  -V, --version      display version\n"
@@ -922,6 +1034,45 @@ static void usage(FILE *out)
 	      "Environment:\n"
 	      "  NAMEI_ACL_MOUNTINFO   mount table to read instead of /proc/self/mountinfo\n",
 	      out);
+}
+
+/* -u USER: a user name, or a numeric uid that need not have a passwd entry
+ * (then without supplementary groups). */
+static int set_user(const char *arg)
+{
+	struct passwd *pw = getpwnam(arg);
+	char *end;
+	errno = 0;
+	unsigned long id = strtoul(arg, &end, 10);
+	int numeric = arg[0] >= '0' && arg[0] <= '9' && !*end && !errno && id == (uid_t)id;
+	if (!pw && numeric)
+		pw = getpwuid((uid_t)id);
+	who.on = 1;
+	if (!pw) {
+		if (!numeric) {
+			char *s = safe(arg);
+			fprintf(stderr, "namei-acl: %s: no such user\n", s);
+			free(s);
+			return -1;
+		}
+		who.uid = (uid_t)id;
+		who.name = xstrdup(arg);
+		return 0;
+	}
+	who.uid = pw->pw_uid;
+	gid_t gid = pw->pw_gid;
+	char *login = xstrdup(pw->pw_name);
+	who.name = safe(login);
+	int cap = 32, n = cap;
+	who.groups = xmalloc((size_t)cap * sizeof *who.groups);
+	while (getgrouplist(login, gid, who.groups, &n) < 0) {
+		cap = n > cap ? n : cap * 2;
+		who.groups = xrealloc(who.groups, (size_t)cap * sizeof *who.groups);
+		n = cap;
+	}
+	who.ngroups = n;
+	free(login);
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -939,12 +1090,14 @@ int main(int argc, char **argv)
 		{"numeric", no_argument, NULL, 'N'},
 		{"compact", no_argument, NULL, 'c'},
 		{"filesystem", no_argument, NULL, 'f'},
+		{"user", required_argument, NULL, 'u'},
 		{"help", no_argument, NULL, 'h'},
 		{"version", no_argument, NULL, 'V'},
 		{NULL, 0, NULL, 0},
 	};
 	int c;
-	while ((c = getopt_long(argc, argv, "xmolnvZadNcfhV", longopts, NULL)) != -1) {
+	const char *user = NULL;
+	while ((c = getopt_long(argc, argv, "xmolnvZadNcfu:hV", longopts, NULL)) != -1) {
 		switch (c) {
 		case 'x': opt.mountpoints = 1; break;
 		case 'm': opt.modes = 1; break;
@@ -958,6 +1111,7 @@ int main(int argc, char **argv)
 		case 'N': opt.numeric = 1; break;
 		case 'c': opt.compact = 1; break;
 		case 'f': opt.fslabel = 1; break;
+		case 'u': user = optarg; break;
 		case 'h': usage(stdout); return EXIT_SUCCESS;
 		case 'V': puts("namei-acl " NAMEI_ACL_VERSION); return EXIT_SUCCESS;
 		default: usage(stderr); return EXIT_FAILURE;
@@ -982,6 +1136,8 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 	load_mounts();
+	if (user && set_user(user) < 0)
+		return EXIT_FAILURE;
 
 	int rc = EXIT_SUCCESS;
 	for (int i = optind; i < argc; i++) {
@@ -998,7 +1154,7 @@ int main(int argc, char **argv)
 			rc = EXIT_FAILURE;
 		else
 			close(fd);
-		print_walk(&w);
+		print_walk(&w, fd >= 0);
 		free_walk(&w);
 	}
 	close(cwd);

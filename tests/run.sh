@@ -265,6 +265,45 @@ expect "NFS note when mount entered via symlink" "ACLs hidden: mounted with noac
 out=$("$BIN" -c /proc/sys 2>&1)
 expect_no "local filesystem without ACL support is not marked" "?"
 
+# -u: where the user is denied search on the way, and the user's rights on
+# the target, from mode bits and the access ACL as acl(5) checks them.
+follows() { if [[ $out == *"$2"$'\n'"$3"* ]]; then ok "$1"; else bad "$1"; fi; }
+uq() { out=$(cd "$T/u" && "$BIN" "$@" 2>&1); rc=$?; }
+mkdir -p "$T/u/open/sub" "$T/u/shut" && touch "$T/u/open/sub/f" "$T/u/shut/f" "$T/u/none"
+chmod 700 "$T/u/shut" && chmod 640 "$T/u/open/sub/f" && chmod 000 "$T/u/none"
+uq -u "$me" open/sub/f
+expect "-u: owner's rights on the target" "# $me: rw-"
+expect_no "-u: nothing blocks the owner" "no search"
+uq -u 0 -c none
+expect "-u: root reads and writes a mode 000 file" "# root: rw-"
+uq -u 0 -c open
+expect "-u: root searches any directory" "# root: rwx"
+uq -u 4242 -c shut/f
+follows "-u: mode bits deny search" " d shut" "     # 4242: no search (x) permission"
+expect "-u: target rights note the block" "# 4242: r-- (path blocked above)"
+uq -u nosuchuser-namei-acl open
+expect_rc "-u: unknown user fails" 1
+expect "-u: unknown user reported" "nosuchuser-namei-acl: no such user"
+if [ "$acl_ok" = 1 ] && ng=$(id -gn nobody 2>/dev/null); then
+	setfacl -m u:nobody:--- "$T/u/open/sub"
+	uq -u nobody -c open/sub/f
+	follows "-u: named user entry denies search" " d+ sub" "      # nobody: no search (x) permission"
+	setfacl -b "$T/u/open/sub" && setfacl -m "g:$ng:---" "$T/u/open"
+	uq -u nobody -c open/sub/f
+	follows "-u: matching group entry denies, though other allows" " d+ open" "      # nobody: no search (x) permission"
+	setfacl -m "g:$ng:r-x,m::r--" "$T/u/open"
+	uq -u nobody -c open
+	expect "-u: mask limits the group class" "# nobody: r--"
+else
+	echo "skip -u ACL tests: ACL tests skipped or no user nobody"
+fi
+printf '1 0 %s / %s ro,relatime - ext4 /dev/x rw\n' "$(devnum "$T/u")" "$T/u" >"$T/romount"
+out=$(NAMEI_ACL_MOUNTINFO=$T/romount "$BIN" -u "$me" -c "$T/u/open/sub/f" 2>&1)
+expect "-u: read-only mount removes write" "# $me: r-- (read-only filesystem)"
+out=$(NAMEI_ACL_MOUNTINFO=$T/procinfo "$BIN" -u "$me" -c /proc/sys 2>&1)
+expect "-u: unreadable ACL makes search unknown" "# $me: search permission unknown (ACL unreadable)"
+expect "-u: unreadable ACL makes rights unknown" "# $me: access unknown (ACL unreadable)"
+
 # Owner columns are measured like namei: by display width in a UTF-8 locale,
 # so each wide (CJK) character takes two columns. A name that does not
 # convert in the locale, as non-ASCII in C, is shown as the numeric ID.

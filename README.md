@@ -70,6 +70,7 @@ control characters and the cases under [Differences from namei](#differences-fro
 | `-N`, `--numeric` | show numeric user and group IDs in ACL entries |
 | `-c`, `--compact` | only mark ACLs with `+`, don't list entries |
 | `-f`, `--filesystem` | show filesystem type and source where a mount is entered |
+| `-u`, `--user USER` | show where USER is denied search on the way, and USER's rights on the file the path leads to |
 
 ### Reading the output
 
@@ -81,6 +82,14 @@ control characters and the cases under [Differences from namei](#differences-fro
   format. Access ACLs are shown when they go beyond the mode bits; default
   ACLs of directories are always shown.
 - `#effective:` shows the rights left after the mask, as `getfacl` does.
+- With `-u USER`, notes show the first directory on the way that USER cannot
+  search (`# USER: no search (x) permission`) and USER's rights on the
+  target (`# USER: r-x`), from the mode bits and the access ACL as acl(5)
+  checks them, with USER's groups from the user database. A read-only mount
+  takes away `w`. Rights namei-acl cannot see are reported as unknown:
+  unreadable ACLs (NFS `noacl`, NFSv4 ACLs) and root on NFS. Not checked:
+  SELinux and AppArmor, capabilities other than root's, immutable files,
+  and a login session that started before a group change.
 - Symlinks are followed and their targets are walked indented below them.
 - The exit status is 1 if any pathname could not be fully resolved.
 - Control characters, invalid UTF-8 and backslashes in names, link targets,
@@ -144,6 +153,8 @@ The tests check:
   (`NAMEI_ACL_MOUNTINFO`, see below)
 - owner column widths with wide (CJK) user names against `namei`, in a
   UTF-8 and the C locale; `tests/shim.c`, preloaded, renames the test user
+- `-u` with mode bits, named user and group entries, the mask, root,
+  read-only mounts and unreadable ACLs
 
 Not covered: real NFS and autofs mounts, and real SELinux labels.
 
