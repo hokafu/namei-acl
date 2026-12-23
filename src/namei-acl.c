@@ -29,7 +29,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
-#define NAMEI_ACL_VERSION "0.3.0"
+#define NAMEI_ACL_VERSION "0.3.1"
 #define MAX_SYMLINKS 40
 #define XATTR_MAX 65536		/* XATTR_SIZE_MAX: largest value the kernel returns */
 #define LINK_MAX_LEN (1 << 20)	/* give up on symlink targets beyond this */
