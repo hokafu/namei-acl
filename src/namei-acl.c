@@ -780,10 +780,10 @@ static void print_walk(const struct walk *w)
 		const struct node *n = &w->v[i];
 		int base = fixed + 2 * n->level;
 		if (n->err) {
-			/* namei puts errors one column right of the names, or with
-			 * -Z where the label column starts. */
-			printf("%*s%s - %s\n", base + (opt.context ? 0 : 1), "", n->name,
-			       strerror(n->err));
+			/* Aligned with the other names. namei leaves the -Z label
+			 * out of this line, so with -Z it starts where the label
+			 * column does. */
+			printf("%*s%s - %s\n", base, "", n->name, strerror(n->err));
 			continue;
 		}
 		char mode[11];

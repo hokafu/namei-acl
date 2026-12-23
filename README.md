@@ -106,6 +106,11 @@ the output differ from namei in these cases:
   an error line and the next pathname is still walked; namei stops.
 - Owner and group columns are padded by characters rather than bytes, so
   non-ASCII names stay aligned.
+- util-linux 2.39 to 2.42 print the name of a component namei cannot stat
+  one column too far right
+  ([util-linux#4839](https://github.com/util-linux/util-linux/issues/4839),
+  fixed upstream). namei-acl aligns it with the other names, as namei 2.38
+  and earlier do.
 
 ## NFS
 

@@ -132,6 +132,8 @@ expect_re "dot listed as a component" "^ d[ +?]? \.$"
 run "$T/a/missing/x"
 expect_rc "missing component exits 1" 1
 expect "missing component reported" " missing - No such file or directory"
+mkdir "$T/m" && out=$(cd "$T" && "$BIN" m/gone 2>&1)
+expect_re "missing component aligned with names" "^   gone - No such file or directory$"
 ln -s loop "$T/loop"
 run "$T/loop"
 expect "symlink loop stops" "Too many levels of symbolic links"
@@ -178,10 +180,17 @@ if command -v namei >/dev/null; then
 	mkdir -p "$T/n/b" && touch "$T/n/b/file" && ln -s b/file "$T/n/rel"
 	ln -s nowhere "$T/n/dang" && ln -s b "$T/n/ld"
 	paths=(/proc/sys/kernel n/rel n/b/file n/gone/x n/dang n/ld/ n/ld/file "" /etc/passwd/.. /etc/passwd/)
+	# util-linux 2.39 to 2.42 print the name of an entry namei cannot stat
+	# one column too far right unless -Z is given (util-linux #4839, fixed
+	# in master); namei-acl aligns it with the other names, like namei 2.38.
+	shift_err=0
+	[[ $(cd "$T" && namei n-missing 2>&1) == *$'\n    n-missing - '* ]] && shift_err=1
 	for f in "" -m -o -mo -v -mv -ov -l -x -lx -n -ln -Z -lZ -xmovnZ; do
 		namei -Z / >/dev/null 2>&1 || case $f in *Z*) continue ;; esac
 		diffs=
 		want=$(cd "$T" && namei $f "${paths[@]}" 2>&1); wrc=$?
+		[ "$shift_err" = 1 ] && [[ $f != *Z* ]] &&
+			want=$(sed -E 's/^ ( *[^ ]+ - [A-Z][a-z ]+)$/\1/' <<<"$want")
 		got=$(cd "$T" && "$BIN" $f "${paths[@]}" 2>&1); rc=$?
 		[ "$want" = "$got" ] && [ "$wrc" = "$rc" ] ||
 			diffs=$(diff <(echo "$want") <(echo "$got"); echo "rc namei=$wrc namei-acl=$rc")
@@ -223,11 +232,15 @@ expect_rc "-n: .. after a symlink is physical" 0
 run "$T/p/L/../only_here"
 expect_rc "follow: .. after a symlink is physical" 0
 
-# 7: symlink targets longer than the initial buffer are read whole.
-long=$(printf 'x%.0s' {1..3000})
-ln -s "$long" "$T/s/long"
-run "$T/s/long"
-expect "3000-byte link target shown whole" "long -> $long"
+# 7: symlink targets longer than the initial 256-byte buffer are read whole.
+# 1000 bytes grows it twice and fits XFS, whose limit is 1024.
+long=$(printf 'x%.0s' {1..1000})
+if ln -s "$long" "$T/s/long" 2>/dev/null; then
+	run "$T/s/long"
+	expect "1000-byte link target shown whole" "long -> $long"
+else
+	echo "skip long link target: filesystem refuses a 1000-byte symlink"
+fi
 
 # 4: unreadable ACLs are marked '?'; the NFS note appears per mount, also
 # when the walk enters the mount through a symlink. /proc has no ACLs
