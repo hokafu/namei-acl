@@ -105,6 +105,8 @@ if [ "$acl_ok" = 1 ]; then
 	same_as_getfacl "dir ACL matches getfacl -n" "-N" "-n" "$T/x/d"
 	if [ -d /var/log/journal ] && getfacl -pc /var/log/journal 2>/dev/null | grep -q '^group:'; then
 		same_as_getfacl "system ACL matches getfacl (/var/log/journal)" "" "" /var/log/journal
+	else
+		echo "skip system ACL test: /var/log/journal has no group ACL"
 	fi
 	run -a -d "$T/x/d"
 	expect "-a -d: last one wins (default)" "default:group:4343:r--"
@@ -185,8 +187,13 @@ if command -v namei >/dev/null; then
 	# in master); namei-acl aligns it with the other names, like namei 2.38.
 	shift_err=0
 	[[ $(cd "$T" && namei n-missing 2>&1) == *$'\n    n-missing - '* ]] && shift_err=1
+	has_z=1
+	namei -Z / >/dev/null 2>&1 || {
+		has_z=0
+		echo "skip namei -Z comparison: namei has no -Z (util-linux before 2.39 or built without SELinux)"
+	}
 	for f in "" -m -o -mo -v -mv -ov -l -x -lx -n -ln -Z -lZ -xmovnZ; do
-		namei -Z / >/dev/null 2>&1 || case $f in *Z*) continue ;; esac
+		[ "$has_z" = 1 ] || case $f in *Z*) continue ;; esac
 		diffs=
 		want=$(cd "$T" && namei $f "${paths[@]}" 2>&1); wrc=$?
 		[ "$shift_err" = 1 ] && [[ $f != *Z* ]] &&
