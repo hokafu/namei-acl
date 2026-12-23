@@ -1,0 +1,308 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.TH NAMEI-ACL 1 2026-12-23 "namei-acl" "User Commands"
+.SH NAME
+namei-acl \- follow a pathname until a terminal point is found and show the ACLs on the way
+.SH SYNOPSIS
+.B namei-acl
+.RI [ options ]
+.IR pathname ...
+.SH DESCRIPTION
+.B namei-acl
+follows each
+.I pathname
+to its end like
+.BR namei (1),
+one line per component, and shows the POSIX access and default ACL of every
+component, so you can see which directory on the way to a file grants or
+blocks access.
+It accepts all options of
+.BR namei ,
+and on paths without ACLs its output is the same as namei's, apart from the
+cases under
+.BR NOTES .
+.PP
+If a component is a symbolic link, the link is shown and its target is walked,
+indented below it.
+The first character of each line identifies the file type, as in namei:
+.PP
+.RS 4
+.nf
+f: = the pathname currently being resolved
+ d = directory
+ D = mount point directory (with \fB\-x\fP)
+ l = symbolic link (both the link and its target are shown)
+ s = socket
+ b = block device
+ c = character device
+ p = FIFO (named pipe)
+ \- = regular file
+.fi
+.RE
+.PP
+A component that cannot be found ends its pathname with a line giving the
+name and the reason, for example
+.RB \(dq "x \- No such file or directory" \(dq.
+.PP
+ACLs are read on local filesystems and on NFSv3 mounts, where the Linux client
+fetches them from the server over the NFSACL side protocol.
+NFSv4 ACLs use a different model and are not shown; use
+.BR nfs4_getfacl (1)
+for those.
+.SH OPTIONS
+The options of
+.BR namei (1):
+.TP
+.BR \-l ", " \-\-long
+Use the long listing format (same as
+.BR "\-m \-o \-v" ).
+.TP
+.BR \-m ", " \-\-modes
+Show the mode bits of each file in the style of
+.BR ls (1),
+for example
+.RB \(aq rwxr\-xr\-x \(aq.
+.TP
+.BR \-n ", " \-\-nosymlinks
+Don't follow symlinks.
+The rest of the path still continues where a link leads.
+.TP
+.BR \-o ", " \-\-owners
+Show the owner and group name of each file.
+.TP
+.BR \-v ", " \-\-vertical
+Vertically align the modes and owners.
+.TP
+.BR \-x ", " \-\-mountpoints
+Show mount point directories with a
+.RB \(aq D \(aq
+rather than a
+.RB \(aq d \(aq.
+.TP
+.BR \-Z ", " \-\-context
+Show the SELinux security context of each file, or
+.RB \(aq ? \(aq
+if it has none.
+.PP
+ACL options:
+.TP
+.BR \-a ", " \-\-access
+Show only access ACLs.
+.TP
+.BR \-d ", " \-\-default
+Show only the default ACLs of directories.
+When both
+.B \-a
+and
+.B \-d
+are given, the last one wins.
+.TP
+.BR \-N ", " \-\-numeric
+Show numeric user and group IDs in ACL entries.
+The owner and group columns keep their names.
+.TP
+.BR \-c ", " \-\-compact
+Only mark components that have an ACL with
+.RB \(aq + \(aq;
+don't list the entries.
+.TP
+.BR \-f ", " \-\-filesystem
+Show the filesystem type and source where the walk enters a mount, for example
+.BR "[nfs 10.0.0.5:/export/proj vers=3 noacl]" .
+.TP
+.BR \-u ", " \-\-user " \fIuser\fP"
+Check access for
+.IR user ,
+given as a name or a numeric user ID: show the first directory on the way that
+.I user
+cannot search, and the rights of
+.I user
+on the file the path leads to.
+See
+.BR "ACCESS CHECK" .
+.PP
+Other options:
+.TP
+.BR \-h ", " \-\-help
+Display help text and exit.
+.TP
+.BR \-V ", " \-\-version
+Print version and exit.
+.SH OUTPUT
+.IP \(bu 2
+A
+.RB \(aq + \(aq
+after the mode or type marks a component with an ACL, as in
+.BR "ls \-l" .
+A
+.RB \(aq ? \(aq
+marks a component whose ACL could not be read, for example on an NFS mount
+with
+.BR noacl ,
+so that \(lqunknown\(rq never looks like \(lqno ACL\(rq.
+The column appears only when some component has or may have an ACL.
+.IP \(bu 2
+ACL entries are listed under the component they belong to, in
+.BR getfacl (1)
+format.
+Access ACLs are shown when they go beyond the mode bits; default ACLs of
+directories are always shown.
+.B #effective:
+shows the rights left after the mask, as getfacl does.
+.IP \(bu 2
+Lines starting with
+.B #
+under a component are notes.
+When an NFS mount does not provide ACLs, one of these notes appears once per
+mount:
+.RS 2
+.TP
+.B # ACLs hidden: mounted with noacl
+The client mounted the filesystem with
+.BR noacl .
+.TP
+.B # ACLs unavailable: server does not support NFSACL
+The NFSv3 server has no NFSACL service.
+.TP
+.B # NFSv4: POSIX ACLs unavailable; NFSv4 ACLs need nfs4_getfacl
+The filesystem is mounted with NFSv4.
+.RE
+.IP \(bu 2
+Control characters, invalid UTF\-8 and backslashes in file names, link
+targets, user names and labels are printed as
+.B \exHH
+(a backslash as
+.BR \e\e ),
+so a crafted file name cannot send terminal escapes or fake output lines.
+.SH ACCESS CHECK
+With
+.BR "\-u \fIuser\fP" ,
+notes under the components show:
+.TP
+.BI "# " user ": no search (x) permission"
+at the first directory the walk goes through that
+.I user
+cannot search; the kernel would stop there with
+.RB \(dq "Permission denied" \(dq.
+.TP
+.BI "# " user ": " rwx
+at the file the path leads to: the rights of
+.I user
+on it, followed by
+.B (read\-only filesystem)
+when the mount takes away write, and
+.B (path blocked above)
+when a directory on the way cannot be searched.
+.PP
+Rights are worked out the way the kernel checks them, from the mode bits and
+the access ACL (see
+.BR acl (5)):
+the owner entry for the owner, a named user entry limited by the mask, any
+matching group entry limited by the mask, then other.
+The groups of
+.I user
+come from the user database
+.RB ( getgrouplist (3)).
+Root may read and write anything, search any directory and execute a file with
+any execute bit set.
+.PP
+Where the rights depend on what namei\-acl cannot see, the note says
+.B search permission unknown
+or
+.BR "access unknown" ,
+with the reason: ACLs that cannot be read (an NFS
+.B noacl
+mount, NFSv4 ACLs) or root on NFS, where the server decides.
+Not checked are SELinux and AppArmor rules, capabilities other than root's,
+immutable files, and login sessions that started before a change to the groups
+of
+.IR user .
+.SH ENVIRONMENT
+.TP
+.B NAMEI_ACL_MOUNTINFO
+Mount table to read instead of
+.IR /proc/self/mountinfo ,
+used by the tests.
+.SH EXIT STATUS
+0 if every pathname resolved; 1 if any did not, or an option or the
+.B \-u
+user was invalid.
+.SH NOTES
+namei\-acl needs
+.I /proc
+mounted: it resolves each component through a file descriptor for the
+directory before it, so every line describes the file the kernel would
+actually reach, even if files are renamed during the walk.
+This and a few other choices make the output differ from namei:
+.IP \(bu 2
+.B ..
+is resolved the way the kernel does it: after a symlink,
+.B ..
+goes to the parent of the link's target, where namei goes to the parent of the
+link itself.
+.IP \(bu 2
+.B \-x
+marks a directory with
+.RB \(aq D \(aq
+when the mount table lists it, so a
+.B .
+or
+.B ..
+that lands on a mount point, and a bind mount from the same device, are marked
+too; namei compares each component's device with the previous one.
+.IP \(bu 2
+Symlink loops are followed to the kernel's limit of 40 links and end in a
+.RB \(dq "Too many levels of symbolic links" \(dq
+line; namei stops at 20 with a warning.
+.IP \(bu 2
+A link that cannot be read (such as
+.I /proc/1/cwd
+as a normal user) gives an error line and the next pathname is still walked;
+namei stops.
+.IP \(bu 2
+util\-linux 2.39 to 2.42 print the name of a component namei cannot stat one
+column too far right; namei\-acl aligns it with the other names, as namei 2.38
+and earlier do.
+.SH EXAMPLES
+Show the ACLs on the way to a file, in the long format:
+.PP
+.RS 4
+.nf
+$ namei\-acl \-l shared/proj/data.csv
+f: shared/proj/data.csv
+drwxr\-xr\-x  eigen eigen shared
+drwxrwx\-\-\-+ eigen eigen proj
+                          user::rwx
+                          user:nobody:r\-x
+                          group::rwx
+                          mask::rwx
+                          other::\-\-\-
+\-rw\-rw\-\-\-\-  eigen eigen data.csv
+.fi
+.RE
+.PP
+Find out why a user cannot open the file:
+.PP
+.RS 4
+.nf
+$ namei\-acl \-c \-u daemon shared/proj/data.csv
+f: shared/proj/data.csv
+ d  shared
+ d+ proj
+      # daemon: no search (x) permission
+ \-  data.csv
+      # daemon: \-\-\- (path blocked above)
+.fi
+.RE
+.SH SEE ALSO
+.BR namei (1),
+.BR getfacl (1),
+.BR setfacl (1),
+.BR nfs4_getfacl (1),
+.BR ls (1),
+.BR stat (1),
+.BR acl (5),
+.BR symlink (7)
+.SH REPORTING BUGS
+Report bugs at
+.UR https://github.com/hokafu/namei\-acl/issues
+.UE .

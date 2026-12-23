@@ -35,9 +35,11 @@ file descriptors.
 ```sh
 make
 make check                          # optional: run the tests
-make install                        # to /usr/local/bin
+make install                        # to /usr/local/bin and /usr/local/share/man
 make install PREFIX="$HOME/.local"  # or somewhere else
 ```
+
+`man ./namei-acl.1` reads the manual page without installing it.
 
 ## Usage
 
