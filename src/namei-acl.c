@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <wchar.h>
 
 #define NAMEI_ACL_VERSION "0.3.1"
 #define MAX_SYMLINKS 40
@@ -412,14 +413,26 @@ static void perm_str(unsigned perm, char out[4])
 	out[3] = '\0';
 }
 
-/* Display columns of a safe()-escaped string: one per character, counting
- * UTF-8 lead bytes (wide CJK characters count as one). */
+/* Display columns of a safe()-escaped string as wcswidth() measures it in
+ * the current locale: wide CJK characters count two columns. -1 when the
+ * string does not convert or a character has no width there. */
+static int wcs_width(const char *s)
+{
+	size_t n = mbstowcs(NULL, s, 0);
+	if (n == (size_t)-1)
+		return -1;
+	wchar_t small[64], *wc = n < 64 ? small : xmalloc((n + 1) * sizeof *wc);
+	mbstowcs(wc, s, n + 1);
+	int w = wcswidth(wc, n);
+	if (wc != small)
+		free(wc);
+	return w;
+}
+
 static int width(const char *s)
 {
-	int n = 0;
-	for (; *s; s++)
-		n += ((unsigned char)*s & 0xc0) != 0x80;
-	return n;
+	int w = wcs_width(s);
+	return w < 0 ? (int)strlen(s) : w;
 }
 
 static void print_padded(const char *s, int w)
@@ -448,6 +461,19 @@ static char *group_name(gid_t gid, int numeric)
 	if (gr)
 		return safe(gr->gr_name);
 	snprintf(buf, sizeof buf, "%u", (unsigned)gid);
+	return xstrdup(buf);
+}
+
+/* Owner column entry, like namei (util-linux idcache): a name that does not
+ * convert in this locale, or holds a character without a display width, is
+ * shown as its numeric ID. */
+static char *column_name(char *name, unsigned id)
+{
+	if (wcs_width(name) > 0)
+		return name;
+	free(name);
+	char buf[32];
+	snprintf(buf, sizeof buf, "%u", id);
 	return xstrdup(buf);
 }
 
@@ -641,8 +667,8 @@ static int visit(struct walk *w, int dirfd, const char *comp, int level, int thr
 	w->started = 1;
 
 	if (opt.owners) {
-		n->owner = user_name(n->st.st_uid, 0);
-		n->group = group_name(n->st.st_gid, 0);
+		n->owner = column_name(user_name(n->st.st_uid, 0), n->st.st_uid);
+		n->group = column_name(group_name(n->st.st_gid, 0), n->st.st_gid);
 		int o = width(n->owner), g = width(n->group);
 		uw = o > uw ? o : uw;
 		gw = g > gw ? g : gw;

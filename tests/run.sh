@@ -265,5 +265,29 @@ expect "NFS note when mount entered via symlink" "ACLs hidden: mounted with noac
 out=$("$BIN" -c /proc/sys 2>&1)
 expect_no "local filesystem without ACL support is not marked" "?"
 
+# Owner columns are measured like namei: by display width in a UTF-8 locale,
+# so each wide (CJK) character takes two columns. A name that does not
+# convert in the locale, as non-ASCII in C, is shown as the numeric ID.
+# tests/shim.c renames the test user, which only root could do for real.
+u8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(c|en_us)\.utf-?8$')
+if [ -z "$u8" ]; then
+	echo "skip wide owner names: no UTF-8 locale installed"
+elif ! ${CC:-cc} -shared -fPIC -o "$T/shim.so" tests/shim.c -ldl 2>/dev/null; then
+	echo "skip wide owner names: cannot build tests/shim.c"
+else
+	mkdir "$T/w" && touch "$T/w/f"
+	wide() { (cd "$T" && LC_ALL=$1 LD_PRELOAD=$T/shim.so SHIM_USER_NAME=名前名前 "${@:2}" -l w/f / 2>&1); }
+	out=$(wide "$u8" "$BIN")
+	expect_re "wide owner name padded by display width" "^d[rwx-]{9} root {5}root"
+	if command -v namei >/dev/null; then
+		for loc in "$u8" C; do
+			want=$(wide "$loc" namei) got=$(wide "$loc" "$BIN")
+			if [ "$want" = "$got" ]; then ok "wide owner names same as namei ($loc)"; else
+				out=$(diff <(echo "$want") <(echo "$got")); bad "wide owner names same as namei ($loc) (< namei, > namei-acl)"
+			fi
+		done
+	fi
+fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

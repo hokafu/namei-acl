@@ -104,8 +104,6 @@ the output differ from namei in these cases:
   "Too many levels of symbolic links" line; namei stops at 20 with a warning.
 - A link that cannot be read (such as `/proc/1/cwd` as a normal user) gives
   an error line and the next pathname is still walked; namei stops.
-- Owner and group columns are padded by characters rather than bytes, so
-  non-ASCII names stay aligned.
 - util-linux 2.39 to 2.42 print the name of a component namei cannot stat
   one column too far right
   ([util-linux#4839](https://github.com/util-linux/util-linux/issues/4839),
@@ -144,8 +142,10 @@ The tests check:
 - symlinks, loops, `.` and `..`, missing components, relative paths
 - NFS mount labels and notes, using a synthetic mount table
   (`NAMEI_ACL_MOUNTINFO`, see below)
+- owner column widths with wide (CJK) user names against `namei`, in a
+  UTF-8 and the C locale; `tests/shim.c`, preloaded, renames the test user
 
-Not covered: a real NFS mount and real SELinux labels.
+Not covered: real NFS and autofs mounts, and real SELinux labels.
 
 ## Environment
 
